@@ -1,4 +1,4 @@
-import argparse, json, os, pickle, shutil, subprocess, sys, tempfile
+import argparse, json, os, shutil, subprocess, sys, tempfile
 import numpy as np
 import requests
 
@@ -8,49 +8,73 @@ import kazakh_to_bashkir_corrector as corrector_mod
 
 WHISPER_BIN = os.path.expanduser("~/whisper.cpp/build/bin/whisper-cli")
 WHISPER_MODEL = os.path.expanduser("~/whisper.cpp/models/ggml-base.bin")
-CLASSIFIER_PATH = os.path.join(REPO_ROOT, "project", "training_data", "turkic_classifier.pkl")
+CENTROID_CACHE = os.path.join(REPO_ROOT, "project", "training_data", "turkic_ollama_centroids.npz")
 OLLAMA_URL = "http://localhost:11434/api/embed"
 EMBED_MODEL = "nomic-embed-text"
 
-def classify_text(text: str):
-    try:
-        import sklearn
-    except ImportError:
-        return {"status": "skipped (sklearn unavailable on Android)"}
-    if not os.path.exists(CLASSIFIER_PATH):
-        return {"error": "turkic_classifier.pkl not found"}
-    with open(CLASSIFIER_PATH, "rb") as f:
-        obj = pickle.load(f)
-    if isinstance(obj, dict):
-        vec = obj.get("vectorizer") or obj.get("tfidf")
-        clf = obj.get("classifier") or obj.get("model")
-        X = vec.transform([text]) if vec is not None else [text]
-    else:
-        clf = obj
-        X = [text]
-    pred = str(clf.predict(X)[0])
-    probs = {}
-    if hasattr(clf, "predict_proba") and hasattr(clf, "classes_"):
-        p = clf.predict_proba(X)[0]
-        probs = {str(c): round(float(v), 4) for c, v in zip(clf.classes_, p)}
-    return {"predicted_language": pred, "probabilities": probs}
+ANCHORS = {
+    "bak": [
+        "Был ҡашмау ҡойруҡ менән кепкә, ғамының башҡорт традицион елалыҡ сегеүҙәре менән биҙәлгән.",
+        "Минең исемем Айҙар. Мин башҡорт телен өйрәнәм һәм туған телемдә һөйләшәм.",
+        "Бөгөн көн бик матур, ҡояш яҡтырта һәм йылы ел иҫә.",
+    ],
+    "kaz": [
+        "Менің атым Айдар. Мен қазақ тілін үйренемін және ана тілімде сөйлеймін.",
+        "Бүгін ауа райы өте тамаша, күн жарқырап тұр және жылы жел соғып тұр.",
+        "Қазақстан Республикасының мәдениеті мен дәстүрлері өте бай.",
+    ],
+    "kir": [
+        "Менин атым Айдар. Мен кыргыз тилин үйрөнөм жана эне тилимде сүйлөйм.",
+        "Бүгүн аба ырайы абдан сонун, күн жаркырап турат жана жылуу жел согуп турат.",
+        "Кыргыз Республикасынын маданияты жана салттары абдан бай.",
+    ],
+}
 
-def embed_text(text: str) -> np.ndarray:
+def embed_batch(texts):
     resp = requests.post(
         OLLAMA_URL,
-        json={"model": EMBED_MODEL, "input": [text]},
+        json={"model": EMBED_MODEL, "input": texts},
         timeout=120,
     )
     resp.raise_for_status()
-    return np.array(resp.json()["embeddings"][0], dtype=np.float32)
+    vecs = np.array(resp.json()["embeddings"], dtype=np.float32)
+    norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+    return vecs / np.maximum(norms, 1e-12)
+
+def get_centroids():
+    if os.path.exists(CENTROID_CACHE):
+        data = np.load(CENTROID_CACHE)
+        return {k: data[k] for k in data.files}
+    os.makedirs(os.path.dirname(CENTROID_CACHE), exist_ok=True)
+    centroids = {}
+    for lang, sents in ANCHORS.items():
+        vecs = embed_batch(sents)
+        c = vecs.mean(axis=0)
+        centroids[lang] = c / max(float(np.linalg.norm(c)), 1e-12)
+    np.savez(CENTROID_CACHE, **centroids)
+    return centroids
+
+def verify_language_numpy(vec: np.ndarray):
+    centroids = get_centroids()
+    sims = {lang: round(float(np.dot(vec, c)), 4) for lang, c in centroids.items()}
+    langs = list(sims.keys())
+    logits = np.array([sims[l] * 10.0 for l in langs], dtype=np.float32)
+    exp_l = np.exp(logits - np.max(logits))
+    probs = exp_l / exp_l.sum()
+    prob_map = {l: round(float(p), 4) for l, p in zip(langs, probs)}
+    best = max(sims, key=sims.get)
+    return {
+        "predicted_language": best,
+        "cosine_similarity": sims,
+        "confidence": prob_map,
+    }
 
 def main():
-    p = argparse.ArgumentParser(description="whisper.cpp + Bashkir corrector + classifier + Ollama embedder")
+    p = argparse.ArgumentParser(description="whisper.cpp + Bashkir corrector + NumPy/Ollama Turkic verifier")
     p.add_argument("audio", help="Input audio file")
     p.add_argument("--language", default="kk", choices=["kk", "ky"])
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--no-correct", action="store_true")
-    p.add_argument("--skip-embed", action="store_true")
     args = p.parse_args()
 
     out_dir = os.path.join(REPO_ROOT, "output")
@@ -77,26 +101,22 @@ def main():
             f.write(final_text + "\n")
         print(f"Bashkir corrected: {final_text}")
 
-    cls_res = classify_text(final_text)
-    print(f"Classifier: {cls_res}")
+    vec = embed_batch([final_text])[0]
+    emb_path = os.path.join(out_dir, f"{stem}_embedding.npy")
+    np.save(emb_path, vec)
+    print(f"Saved embedding: {emb_path} {vec.shape}")
 
-    emb_path = None
-    emb_shape = None
-    if not args.skip_embed:
-        vec = embed_text(final_text)
-        emb_shape = list(vec.shape)
-        emb_path = os.path.join(out_dir, f"{stem}_embedding.npy")
-        np.save(emb_path, vec)
-        print(f"Saved embedding: {emb_path} {vec.shape}")
+    cls_res = verify_language_numpy(vec)
+    print(f"Language verification (NumPy + Ollama): {cls_res}")
 
     meta = {
         "audio": os.path.basename(args.audio),
         "whisper_language": args.language,
         "raw_text": raw,
         "final_text": final_text,
-        "classification": cls_res,
-        "embed_model": EMBED_MODEL if not args.skip_embed else None,
-        "embedding_shape": emb_shape,
+        "verification": cls_res,
+        "embed_model": EMBED_MODEL,
+        "embedding_shape": list(vec.shape),
     }
     meta_path = os.path.join(out_dir, f"{stem}_meta.json")
     with open(meta_path, "w", encoding="utf-8") as f:
