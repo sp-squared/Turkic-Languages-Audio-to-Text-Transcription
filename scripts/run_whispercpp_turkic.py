@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "audio"))
 import kazakh_to_bashkir_corrector as corrector_mod
 
 WHISPER_BIN = os.path.expanduser("~/whisper.cpp/build/bin/whisper-cli")
-WHISPER_MODEL = os.path.expanduser("~/whisper.cpp/models/ggml-base.bin")
+WHISPER_MODEL = os.path.expanduser("~/whisper.cpp/models/ggml-small.bin")
 CENTROID_CACHE = os.path.join(REPO_ROOT, "project", "training_data", "turkic_ollama_centroids.npz")
 OLLAMA_URL = "http://localhost:11434/api/embed"
 EMBED_MODEL = "nomic-embed-text"
