@@ -60,3 +60,4 @@ logs/
 
 # Data files (optional - uncomment if data is too large)
 # project/data/*.txt
+output/

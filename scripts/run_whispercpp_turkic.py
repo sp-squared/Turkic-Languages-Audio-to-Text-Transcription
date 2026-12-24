@@ -1,4 +1,4 @@
-import argparse, json, os, shutil, subprocess, sys, tempfile
+import argparse, json, os, shutil, subprocess, sys, tempfile, zlib
 import numpy as np
 import requests
 
@@ -83,13 +83,17 @@ def main():
 
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", args.audio, "-ar", "16000", "-ac", "1", tmp.name], check=True)
-        res = subprocess.run([WHISPER_BIN, "-m", WHISPER_MODEL, "-l", args.language, "-t", str(args.threads), "-f", tmp.name, "-nt"], capture_output=True, text=True, errors="replace", check=True)
+        res = subprocess.run([WHISPER_BIN, "-m", WHISPER_MODEL, "-l", args.language, "-t", str(args.threads), "-f", tmp.name, "-nt", "-mc", "0"], capture_output=True, text=True, errors="replace", check=True)
 
     raw = " ".join(res.stdout.strip().split())
     orig_path = os.path.join(out_dir, f"{stem}_original.txt")
     with open(orig_path, "w", encoding="utf-8") as f:
         f.write(raw + "\n")
     print(f"Raw ({args.language}): {raw}")
+
+    data = raw.encode("utf-8")
+    if not data or len(data) / len(zlib.compress(data)) > 2.4:
+        sys.exit("Empty or repetitive transcript; skipping correction and verification.")
 
     final_text = raw
     corr_path = None
