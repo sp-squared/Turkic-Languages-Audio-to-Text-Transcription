@@ -83,7 +83,7 @@ def main():
 
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", args.audio, "-ar", "16000", "-ac", "1", tmp.name], check=True)
-        res = subprocess.run([WHISPER_BIN, "-m", WHISPER_MODEL, "-l", args.language, "-t", str(args.threads), "-f", tmp.name, "-nt"], capture_output=True, text=True, check=True)
+        res = subprocess.run([WHISPER_BIN, "-m", WHISPER_MODEL, "-l", args.language, "-t", str(args.threads), "-f", tmp.name, "-nt"], capture_output=True, text=True, errors="replace", check=True)
 
     raw = " ".join(res.stdout.strip().split())
     orig_path = os.path.join(out_dir, f"{stem}_original.txt")
